@@ -19,6 +19,7 @@ try exec [options] [command] [args...]
 | `--version`, `-v` | Show version number |
 | `--path <dir>` | Override tries directory (default: `~/src/tries`) |
 | `--no-colors` | Disable ANSI color codes in output |
+| `--format json` | Output structured JSON from `exec` |
 
 ## Commands
 
@@ -115,16 +116,18 @@ try . <name>              # Shorthand (requires name)
 Output shell function definition for shell integration.
 
 ```
-try init [path]
+try init [path] [--name NAME]
 ```
 
 **Arguments:**
 - `path` (optional): Override default tries directory
+- `--name NAME` (optional): Override the shell command name
 
 **Behavior:**
-- Detects current shell (bash/zsh or fish)
+- Detects current shell (bash/zsh, fish, nushell, or PowerShell)
 - Outputs appropriate function definition to stdout
 - Function wraps `try exec` and evals output
+- Uses `trycd` by default in Nushell and PowerShell, where `try` is a keyword
 
 **Usage:**
 ```bash
@@ -133,6 +136,13 @@ eval "$(try init ~/src/tries)"
 
 # fish
 eval (try init ~/src/tries | string collect)
+
+# nushell
+try init | save -f ~/.config/nushell/try.nu
+# add "source ~/.config/nushell/try.nu" to config.nu
+
+# keyword-safe name in any shell
+eval "$(try init --name trycd)"
 ```
 
 ## Execution Modes
@@ -179,6 +189,17 @@ All exec mode commands output shell scripts with each command on its own line:
 Commands are chained with `&& \` for readability, with 2-space indent on continuation lines. The warning comment helps users who accidentally run `try exec` directly.
 
 When `HERDR_ENV=1` and `HERDR_PANE_ID` are present, the script includes a guarded `herdr pane report-metadata --title` command to set the current panel subtitle. If the pane ID ends in `:p1`, it also renames the workspace using `HERDR_WORKSPACE_ID`. When `CMUX_SOCKET_PATH` or `CMUX_BUNDLE_ID` is present, it includes a guarded `cmux rename-tab` command. Each optional command checks that its CLI is in `PATH` and is non-fatal if unavailable.
+
+### JSON Output Mode
+
+`try exec --format json` prints one JSON object without the warning comment:
+
+```json
+{"ok":true,"dir":"/home/user/src/tries/2025-11-30-repo","script":"..."}
+```
+
+`ok` is `false` on cancellation, with `message` set to `"Cancelled."` and exit code 0.
+The Nushell wrapper uses `dir` for `cd` and `script` for side effects.
 
 ## Exit Codes
 

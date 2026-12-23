@@ -1028,14 +1028,23 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
         # fish (~/.config/fish/config.fish)
         eval (try init ~/src/tries | string collect)
 
+        # nushell (~/.config/nushell/config.nu)
+        try init | save -f ~/.config/nushell/try.nu
+        # then in config.nu: source ~/.config/nushell/try.nu
+
+        # keyword-safe name for any shell (nushell, powershell)
+        eval "$(try init --name trycd)"
+
       Usage:
         try [query]           Interactive directory selector
+        trycd [query]         Same, in shells where 'try' is a keyword
         try clone <url>       Clone repo into dated directory
         try worktree <name>   Create worktree from current git repo
         try --help            Show this help
 
       Commands:
-        init [path]           Output shell function definition
+        init [path]           Output shell function definition (--name NAME)
+        install [path]        Add shell integration to shell config
         clone <url> [name]    Clone git repo into date-prefixed directory
         worktree <name>       Create worktree in dated directory
 
@@ -1048,6 +1057,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
 
       Manual mode (without alias):
         try exec [query]      Output shell script to eval
+        try exec --format json [query]   Output JSON for custom wrappers
 
       Environment:
         TRY_PATH          Tries directory (default: ~/src/tries)
@@ -1181,6 +1191,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
   and_exit = !!ARGV.delete('--and-exit')
   and_keys_raw = extract_option_with_value!(ARGV, '--and-keys')
   and_confirm = extract_option_with_value!(ARGV, '--and-confirm')
+  output_format = extract_option_with_value!(ARGV, '--format')
   # Note: --no-expand-tokens and --no-colors are processed early (before --help check)
 
   command = ARGV.shift
@@ -1278,8 +1289,9 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     end
 
     default_path = tries_path || File.expand_path("~/src/tries")
-    shell = fish? ? 'fish' : 'bash'
-    puts init_snippet(shell, script_path, explicit_path, default_path)
+    shell = detect_shell || 'bash'
+    name = extract_option_with_value!(args, '--name') || default_command_name(shell)
+    puts init_snippet(shell, script_path, explicit_path, default_path, name)
     exit 0
   end
 
@@ -1293,8 +1305,9 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     default_path = tries_path || File.expand_path("~/src/tries")
 
     shell = detect_shell
+    name = extract_option_with_value!(args, '--name') || default_command_name(shell)
     rc_file = shell_rc_file(shell)
-    snippet = init_snippet(shell, script_path, explicit_path, default_path)
+    snippet = init_snippet(shell, script_path, explicit_path, default_path, name)
 
     unless rc_file
       STDERR.puts "Error: could not determine shell config file"
@@ -1334,6 +1347,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     return 'fish' if shell_env.include?('fish')
     return 'zsh' if shell_env.include?('zsh')
     return 'bash' if shell_env.include?('bash')
+    return 'nu' if nu_shell_name?(shell_env)
 
     # PowerShell detection: PSModulePath is set in pwsh sessions
     return 'pwsh' if ENV["PSModulePath"] && !ENV["PSModulePath"].empty?
@@ -1343,13 +1357,24 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     return 'fish' if parent.include?('fish')
     return 'zsh' if parent.include?('zsh')
     return 'bash' if parent.include?('bash')
+    return 'nu' if nu_shell_name?(parent)
     return 'pwsh' if parent.match?(/pwsh|powershell/i)
 
     nil
   end
 
+  def nu_shell_name?(value)
+    base = value.to_s.split('/').last.to_s.strip
+    base == 'nu' || base == 'nushell'
+  end
+
+  def default_command_name(shell)
+    (shell == 'nu' || shell == 'pwsh') ? 'trycd' : 'try'
+  end
+
   def shell_rc_file(shell)
     case shell
+    when 'nu'   then '~/.config/nushell/config.nu'
     when 'fish' then '~/.config/fish/config.fish'
     when 'zsh'  then '~/.zshrc'
     when 'bash'
@@ -1363,12 +1388,50 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     end
   end
 
-  def init_snippet(shell, script_path, explicit_path, default_path)
+  def init_snippet(shell, script_path, explicit_path, default_path, name = 'try')
+    unless name =~ /\A[a-zA-Z_][a-zA-Z0-9_-]*\z/
+      STDERR.puts "Error: invalid command name '#{name}'"
+      exit 1
+    end
+
     case shell
+    when 'nu'
+      if name == 'try'
+        STDERR.puts "Error: 'try' is a Nushell keyword; use --name trycd (or another name)."
+        exit 1
+      end
+      nu_path_arg = if explicit_path
+        " --path '#{explicit_path}'"
+      else
+        " --path (if ('TRY_PATH' in $env) { $env.TRY_PATH } else { '#{default_path}' })"
+      end
+      <<~NU
+        def --env #{name} [
+          ...args: string
+          --and-keys: string
+          --and-type: string
+          --and-confirm: string
+          --and-exit
+        ] {
+          let extra = (
+            (if $and_keys != null { ['--and-keys' $and_keys] } else { [] })
+            ++ (if $and_type != null { ['--and-type' $and_type] } else { [] })
+            ++ (if $and_confirm != null { ['--and-confirm' $and_confirm] } else { [] })
+            ++ (if $and_exit { ['--and-exit'] } else { [] })
+          )
+          let res = (^#{TryCompat.self_exec_prefix(script_path)} exec#{nu_path_arg} ...$extra ...$args --format json | from json)
+          if $res.ok {
+            ^sh -c $res.script
+            cd $res.dir
+          } else {
+            print $res.message
+          }
+        }
+      NU
     when 'fish'
       fish_path_arg = explicit_path ? " --path '#{explicit_path}'" : " --path (if set -q TRY_PATH; echo \"$TRY_PATH\"; else; echo '#{default_path}'; end)"
       <<~FISH
-        function try
+        function #{name}
           set -l out (#{TryCompat.self_exec_prefix(script_path)} exec#{fish_path_arg} $argv 2>/dev/tty | string collect)
           if test $pipestatus[1] -eq 0
             eval $out
@@ -1384,7 +1447,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
         "$(if ($env:TRY_PATH) { $env:TRY_PATH } else { '#{default_path}' })"
       end
       <<~PWSH
-        function try {
+        function #{name} {
           $tryPath = #{ps_path_expr}
           $tempErr = [System.IO.Path]::GetTempFileName()
           $out = & #{TryCompat.compiled_binary? ? q(script_path) : "ruby '#{script_path}'"} exec --path $tryPath @args 2>$tempErr
@@ -1400,7 +1463,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     else # bash, zsh
       path_arg = explicit_path ? " --path '#{explicit_path}'" : " --path \"${TRY_PATH:-#{default_path}}\""
       <<~SH
-        try() {
+        #{name}() {
           local out
           out=$(#{TryCompat.self_exec_prefix(script_path)} exec#{path_arg} "$@" 2>/dev/tty)
           if [ $? -eq 0 ]; then
@@ -1501,18 +1564,49 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
 
   def emit_script(cmds)
     puts SCRIPT_WARNING
-    cmds.each_with_index do |cmd, i|
-      if i == 0
-        print cmd
-      else
-        print "  #{cmd}"
-      end
-      if i < cmds.length - 1
-        puts " && \\"
-      else
-        puts
-      end
+    print script_text(cmds)
+  end
+
+  def script_text(cmds)
+    cmds.each_with_index.map do |cmd, i|
+      line = i == 0 ? cmd : "  #{cmd}"
+      line + (i < cmds.length - 1 ? " && \\\n" : "\n")
+    end.join
+  end
+
+  def json_escape(str)
+    s = str.to_s
+    s = s.gsub('\\', '\\\\\\\\')
+    s = s.gsub('"', '\\"')
+    s = s.gsub("\n", '\\n')
+    s = s.gsub("\r", '\\r')
+    s = s.gsub("\t", '\\t')
+    s
+  end
+
+  def json_string(str)
+    str.nil? ? 'null' : "\"#{json_escape(str)}\""
+  end
+
+  def script_target_dir(cmds)
+    cd_cmds = cmds.select { |cmd| cmd.start_with?('cd ') }
+    return nil if cd_cmds.empty?
+    raw = cd_cmds.last.sub(/\Acd /, '').sub(/ 2>\/dev\/null.*\z/, '').strip
+    return nil unless raw.start_with?("'") && raw.end_with?("'")
+    raw[1..-2].gsub(%q('"'"'), "'")
+  end
+
+  def emit_output(cmds, format)
+    if format == 'json'
+      puts "{\"ok\":true,\"dir\":#{json_string(script_target_dir(cmds))},\"script\":#{json_string(script_text(cmds))}}"
+    else
+      emit_script(cmds)
     end
+  end
+
+  def emit_cancelled(format)
+    puts(format == 'json' ? '{"ok":false,"message":"Cancelled."}' : "Cancelled.")
+    exit(format == 'json' ? 0 : 1)
   end
 
   # Emit best-effort terminal manager rename commands. Keep these as the final
@@ -1669,7 +1763,7 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     print_global_help
     exit 2
   when 'clone'
-    emit_script(cmd_clone!(ARGV, tries_path))
+    emit_output(cmd_clone!(ARGV, tries_path), output_format)
     exit 0
   when 'init'
     cmd_init!(ARGV, tries_path)
@@ -1682,31 +1776,29 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     case sub
     when 'clone'
       ARGV.shift
-      emit_script(cmd_clone!(ARGV, tries_path))
+      emit_output(cmd_clone!(ARGV, tries_path), output_format)
     when 'worktree'
       ARGV.shift
       repo = ARGV.shift
       repo_dir = repo && repo != 'dir' ? File.expand_path(repo) : Dir.pwd
       full_path = worktree_path(tries_path, repo_dir, ARGV.join(' '))
-      emit_script(script_worktree(full_path, repo_dir == Dir.pwd ? nil : repo_dir))
+      emit_output(script_worktree(full_path, repo_dir == Dir.pwd ? nil : repo_dir), output_format)
     when 'cd'
       ARGV.shift
       script = cmd_cd!(ARGV, tries_path, and_type, and_exit, and_keys, and_confirm)
       if script
-        emit_script(script)
+        emit_output(script, output_format)
         exit 0
       else
-        puts "Cancelled."
-        exit 1
+        emit_cancelled(output_format)
       end
     else
       script = cmd_cd!(ARGV, tries_path, and_type, and_exit, and_keys, and_confirm)
       if script
-        emit_script(script)
+        emit_output(script, output_format)
         exit 0
       else
-        puts "Cancelled."
-        exit 1
+        emit_cancelled(output_format)
       end
     end
   when 'worktree'
@@ -1714,17 +1806,16 @@ if $0 == __FILE__ || TryCompat.compiled_binary?
     repo_dir = repo && repo != 'dir' ? File.expand_path(repo) : Dir.pwd
     full_path = worktree_path(tries_path, repo_dir, ARGV.join(' '))
     # Explicit worktree command always emits worktree script
-    emit_script(script_worktree(full_path, repo_dir == Dir.pwd ? nil : repo_dir))
+    emit_output(script_worktree(full_path, repo_dir == Dir.pwd ? nil : repo_dir), output_format)
     exit 0
   else
     # Default: try [query] - same as try exec [query]
     script = cmd_cd!(ARGV.unshift(command), tries_path, and_type, and_exit, and_keys, and_confirm)
     if script
-      emit_script(script)
+      emit_output(script, output_format)
       exit 0
     else
-      puts "Cancelled."
-      exit 1
+      emit_cancelled(output_format)
     end
   end
 

@@ -1,0 +1,20 @@
+[package]
+name = "try-rs"
+version = "1.10.1"
+edition = "2021"
+description = "Ephemeral workspace manager with a ratatui terminal interface"
+license = "MIT"
+
+[[bin]]
+name = "trycd"
+path = "src/main.rs"
+
+[dependencies]
+ratatui = "0.30"
+crossterm = "0.29"
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = true

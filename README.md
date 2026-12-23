@@ -131,8 +131,25 @@ Not just substring matching - it's smart:
   ~/.local/try.rb init ~/src/tries | source
   ```
 
+- Nushell:
+
+  ```nu
+  try init | save -f ~/.config/nushell/try.nu
+  ```
+  Add `source ~/.config/nushell/try.nu` to `~/.config/nushell/config.nu`. Then run `trycd`.
+
+- Any shell with a keyword-safe name:
+
+  ```bash
+  eval "$(try init --name trycd)"
+  ```
+
+`try install` detects your shell and appends the integration to its config file.
+`try` is a keyword in Nushell and PowerShell, so those shells use `trycd` by default.
+
 Notes:
 - The runtime commands printed by `try` are shell-neutral (absolute paths, quoted). Only the small wrapper function differs per shell.
+- Nushell uses `exec --format json` to get the target directory and runs the side-effect script through `sh`.
 
 ## Usage
 

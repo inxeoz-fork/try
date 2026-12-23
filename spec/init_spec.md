@@ -16,6 +16,13 @@ The init command should detect the user's shell via the `$SHELL` environment var
 Supported shells:
 - **Bash/Zsh**: POSIX-compatible function syntax
 - **Fish**: Fish-specific function syntax
+- **Nushell**: `def --env` custom command syntax
+- **PowerShell**: `function` syntax
+
+`try` is a parser keyword in Nushell and PowerShell. Those shells cannot define a
+command, alias, or function named `try`. The default command name is `trycd` for
+those shells, and `try` for Bash, Zsh, and Fish. Use `init --name NAME` or
+`install --name NAME` to pick another name in any shell.
 
 ## Function Output Format
 
@@ -53,6 +60,51 @@ function try
 end
 ```
 
+### Nushell Format
+
+```nu
+def --env trycd [
+  ...args: string
+  --and-keys: string
+  --and-type: string
+  --and-confirm: string
+  --and-exit
+] {
+  let extra = (
+    (if $and_keys != null { ['--and-keys' $and_keys] } else { [] })
+    ++ (if $and_type != null { ['--and-type' $and_type] } else { [] })
+    ++ (if $and_confirm != null { ['--and-confirm' $and_confirm] } else { [] })
+    ++ (if $and_exit { ['--and-exit'] } else { [] })
+  )
+  let res = (^/path/to/try exec --path '/default/tries/path' ...$extra ...$args --format json | from json)
+  if $res.ok {
+    ^sh -c $res.script
+    cd $res.dir
+  } else {
+    print $res.message
+  }
+}
+```
+
+Key elements:
+- `def --env` lets the command change the caller's working directory
+- `exec --format json` returns `ok`, `dir`, `script`, or `message`
+- The wrapper runs the POSIX script for side effects, then runs `cd $res.dir`
+- Nushell passes stderr to the terminal, where the TUI renders
+
+## Structured Output (`--format json`)
+
+`exec --format json` prints one JSON object:
+
+| Field | Meaning |
+|-------|---------|
+| `ok` | `true` for a selection, `false` for cancellation |
+| `dir` | Destination directory for `cd` |
+| `script` | POSIX command string for side effects |
+| `message` | Cancellation message when `ok` is `false` |
+
+Cancellation prints `{"ok":false,"message":"Cancelled."}` and exits 0 in JSON mode.
+
 ## Path Embedding
 
 The init output must embed:
@@ -78,6 +130,17 @@ eval "$(try init)"
 ### Fish (~/.config/fish/config.fish)
 ```fish
 try init | source
+```
+
+### Nushell (~/.config/nushell/config.nu)
+```nu
+try init | save -f ~/.config/nushell/try.nu
+```
+Add `source ~/.config/nushell/try.nu` to `config.nu`. Then run `trycd`.
+
+### Keyword-safe name in any shell
+```bash
+eval "$(try init --name trycd)"
 ```
 
 ## Exit Code Semantics
