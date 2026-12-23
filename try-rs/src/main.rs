@@ -45,7 +45,7 @@ Usage:
   trycd --help          Show this help
 
 Commands:
-  init [path]           Output shell function definition (--name NAME)
+  init [path]           Output shell function definition (--name NAME, --shell SHELL)
   install [path]        Add shell integration to shell config
   clone <url> [name]    Clone git repo into date-prefixed directory
   worktree <name>       Create worktree in dated directory
@@ -256,15 +256,20 @@ fn cmd_init(args: &[String], tries_path: Option<&str>) {
         Some(expand_path(&rest.remove(0)))
     } else { None };
     let name = extract_option_with_value(&mut rest, "--name");
+    let shell_opt = extract_option_with_value(&mut rest, "--shell");
     let default_path = tries_path
         .map(|s| s.to_string())
         .unwrap_or_else(|| expand_path(DEFAULT_TRIES_PATH));
-    let shell = detect_shell().unwrap_or("bash");
-    let name = name.unwrap_or_else(|| default_command_name(shell).to_string());
+    let shell = match shell_opt.as_deref() {
+        Some(s) if matches!(s, "nu" | "bash" | "zsh" | "fish" | "pwsh") => s.to_string(),
+        Some(s) => { eprintln!("Error: unknown shell '{}'", s); std::process::exit(1); }
+        None => detect_shell().unwrap_or("bash").to_string(),
+    };
+    let name = name.unwrap_or_else(|| default_command_name(&shell).to_string());
     let bin = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| "trycd".into());
-    match init_snippet(shell, &bin, explicit_path.as_deref(), &default_path, &name) {
+    match init_snippet(&shell, &bin, explicit_path.as_deref(), &default_path, &name) {
         Ok(s) => print!("{}", s),
         Err(e) => { eprintln!("{}", e); std::process::exit(1); }
     }
@@ -276,19 +281,25 @@ fn cmd_install(args: &[String], tries_path: Option<&str>) {
         Some(expand_path(&rest.remove(0)))
     } else { None };
     let name = extract_option_with_value(&mut rest, "--name");
+    let shell_opt = extract_option_with_value(&mut rest, "--shell");
     let default_path = tries_path
         .map(|s| s.to_string())
         .unwrap_or_else(|| expand_path(DEFAULT_TRIES_PATH));
-    let shell = match detect_shell() {
-        Some(s) => s,
-        None => {
-            eprintln!("Error: could not determine shell config file");
-            eprintln!("Your shell was detected as: unknown");
-            eprintln!("Run 'try init' and manually add the output to your shell config.");
-            std::process::exit(1);
-        }
+    let detected = match shell_opt.as_deref() {
+        Some(s) if matches!(s, "nu" | "bash" | "zsh" | "fish" | "pwsh") => s.to_string(),
+        Some(s) => { eprintln!("Error: unknown shell '{}'", s); std::process::exit(1); }
+        None => match detect_shell() {
+            Some(s) => s.to_string(),
+            None => {
+                eprintln!("Error: could not determine shell config file");
+                eprintln!("Your shell was detected as: unknown");
+                eprintln!("Run 'try init' and manually add the output to your shell config.");
+                std::process::exit(1);
+            }
+        },
     };
-    let name = name.unwrap_or_else(|| default_command_name(shell).to_string());
+    let shell: &str = &detected;
+    let name = name.unwrap_or_else(|| default_command_name(&shell).to_string());
     let rc = match rc_file(shell) {
         Some(r) => expand_path(&r),
         None => {
