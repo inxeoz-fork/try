@@ -139,7 +139,7 @@ pub fn format_relative_time(mtime: f64) -> String {
 
 #[derive(Debug, Clone)]
 pub struct GitUri {
-    pub user: String,
+    pub user: Option<String>,
     pub repo: String,
 }
 
@@ -147,63 +147,186 @@ pub fn strip_git_suffix(uri: &str) -> &str {
     uri.strip_suffix(".git").unwrap_or(uri)
 }
 
+fn sanitize_name_part(s: &str) -> String {
+    strip_git_suffix(s.trim_end_matches('/'))
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+fn path_segments(path: &str) -> Vec<&str> {
+    path.trim_end_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn local_git_info(path: &str) -> Option<GitUri> {
+    let clean = path.trim_end_matches('/');
+    let clean = clean.strip_suffix("/.git").unwrap_or(clean);
+    let base = std::path::Path::new(clean).file_name()?.to_string_lossy();
+    let repo = sanitize_name_part(&base);
+    if repo.is_empty() || repo == "." || repo == ".." {
+        return None;
+    }
+    Some(GitUri { user: None, repo })
+}
+
+fn has_url_scheme(s: &str) -> bool {
+    match s.split_once("://") {
+        Some((scheme, _)) => {
+            !scheme.is_empty()
+                && scheme.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.'
+                })
+        }
+        None => false,
+    }
+}
+
+/// True for plain filesystem paths (as opposed to URLs, SCP-style SSH, or file://).
+/// Local git clones ignore --depth unless --no-local is passed, so the clone
+/// script adds --no-local for these sources.
+pub fn local_git_path(uri: &str) -> bool {
+    if uri.starts_with("file:") || has_url_scheme(uri) {
+        return false;
+    }
+    if let Some((prefix, _)) = uri.split_once(':') {
+        let host = prefix.rsplit_once('@').map(|(_, h)| h).unwrap_or(prefix);
+        if !host.is_empty() && !host.contains('/') && !host.chars().any(char::is_whitespace) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn clone_source(uri: &str) -> String {
+    if uri == "~" || uri.starts_with("~/") {
+        let home = std::env::var("HOME").unwrap_or_default();
+        return uri.replacen('~', &home, 1);
+    }
+    uri.to_string()
+}
+
+pub fn clone_depth_flags(uri: &str) -> &'static str {
+    if local_git_path(uri) {
+        "--depth 1 --no-local"
+    } else {
+        "--depth 1"
+    }
+}
+
 pub fn parse_git_uri(uri: &str) -> Option<GitUri> {
-    let u = strip_git_suffix(uri);
-    if let Some(rest) = u.strip_prefix("https://github.com/").or_else(|| u.strip_prefix("http://github.com/")) {
-        let mut it = rest.splitn(2, '/');
-        let user = it.next()?.to_string();
-        let repo = it.next()?.split('/').next()?.to_string();
-        return Some(GitUri { user, repo });
+    let raw = uri.trim();
+    if raw.is_empty() {
+        return None;
     }
-    if let Some(rest) = u.strip_prefix("git@github.com:") {
-        let mut it = rest.splitn(2, '/');
-        let user = it.next()?.to_string();
-        let repo = it.next()?.split('/').next()?.to_string();
-        return Some(GitUri { user, repo });
+
+    // file:///path/to/repo, file://localhost/path/to/repo, file:/path/to/repo
+    if let Some(rest) = raw.strip_prefix("file:") {
+        let path = if let Some(after_slashes) = rest.strip_prefix("//") {
+            match after_slashes.find('/') {
+                Some(idx) => &after_slashes[idx..],
+                None => "",
+            }
+        } else {
+            rest
+        };
+        return local_git_info(path);
     }
-    // https?://host/user/repo...
-    if u.starts_with("https://") || u.starts_with("http://") {
-        let rest = u.split_once("://")?.1;
-        let mut it = rest.splitn(3, '/');
-        let _host = it.next()?;
-        let user = it.next()?.to_string();
-        let repo = it.next()?.split('/').next()?.to_string();
-        if !_host.is_empty() && !user.is_empty() && !repo.is_empty() {
-            return Some(GitUri { user, repo });
+
+    // scheme://[user@]host/path/to/repo (https, http, ssh, git, ...)
+    if has_url_scheme(raw) {
+        let after_scheme = raw.split_once("://")?.1;
+        let without_user = after_scheme.split_once('@').map(|(_, h)| h).unwrap_or(after_scheme);
+        let (host, path) = without_user.split_once('/')?;
+        if host.is_empty() {
+            return None;
         }
-    }
-    // git@host:user/path...
-    if let Some(rest) = u.strip_prefix("git@") {
-        if let Some((_host, tail)) = rest.split_once(':') {
-            let mut it = tail.splitn(2, '/');
-            let user = it.next()?.to_string();
-            let path = it.next()?;
-            let repo = Path::new(path).file_name()?.to_string_lossy().into_owned();
-            return Some(GitUri { user, repo });
+        let segments = path_segments(path);
+        let repo = sanitize_name_part(segments.last()?);
+        if repo.is_empty() {
+            return None;
         }
-    }
-    // ssh://user@host/user/repo...
-    if let Some(rest) = u.strip_prefix("ssh://") {
-        if let Some((_, tail)) = rest.split_once('@') {
-            let mut it = tail.splitn(3, '/');
-            let _host = it.next()?;
-            let user = it.next()?.to_string();
-            let path = it.next()?;
-            let repo = Path::new(path).file_name()?.to_string_lossy().into_owned();
-            return Some(GitUri { user, repo });
-        }
-    }
-    // user@host:path...
-    if let Some((user, tail)) = u.split_once('@') {
-        if !user.is_empty() && !user.contains('/') && !user.contains(':') {
-            if let Some((host, path)) = tail.split_once(':') {
-                if !host.is_empty() {
-                    let repo = Path::new(path).file_name()?.to_string_lossy().into_owned();
-                    return Some(GitUri { user: user.to_string(), repo });
+        let host_lower = host.to_ascii_lowercase();
+        let azure = host_lower == "dev.azure.com"
+            || host_lower == "ssh.dev.azure.com"
+            || host_lower.ends_with(".visualstudio.com");
+        let mut user_seg: Option<&str> = None;
+        if azure {
+            if let Some(idx) = segments.iter().position(|s| *s == "_git") {
+                if idx >= 1 {
+                    user_seg = Some(segments[idx - 1]);
                 }
             }
+            if user_seg.is_none() && segments.len() >= 3 && segments[0] == "v3" {
+                user_seg = Some(segments[segments.len() - 2]);
+            }
+        }
+        let user = user_seg
+            .or_else(|| if segments.len() >= 2 { Some(segments[0]) } else { None })
+            .map(sanitize_name_part)
+            .filter(|s| !s.is_empty());
+        return Some(GitUri { user, repo });
+    }
+
+    // SCP-style SSH: [user@]host:path/to/repo
+    if let Some((prefix, path)) = raw.split_once(':') {
+        let (user_part, host) = match prefix.rsplit_once('@') {
+            Some((u, h)) => (Some(u), h),
+            None => (None, prefix),
+        };
+        if !host.is_empty() && !host.contains('/') && !host.chars().any(char::is_whitespace) {
+            let segments = path_segments(path);
+            let repo = sanitize_name_part(segments.last()?);
+            if repo.is_empty() {
+                return None;
+            }
+            let user_seg = if host.eq_ignore_ascii_case("ssh.dev.azure.com")
+                && segments.len() >= 3
+                && segments[0] == "v3"
+            {
+                Some(segments[segments.len() - 2])
+            } else if let Some(u) = user_part {
+                if u != "git" {
+                    Some(u)
+                } else if segments.len() >= 2 {
+                    Some(segments[0])
+                } else {
+                    None
+                }
+            } else if segments.len() >= 2 {
+                Some(segments[0])
+            } else {
+                None
+            };
+            let user = user_seg
+                .map(sanitize_name_part)
+                .filter(|s| !s.is_empty());
+            return Some(GitUri { user, repo });
         }
     }
+
+    // Plain local path
+    if raw.starts_with('/')
+        || raw.starts_with("./")
+        || raw.starts_with("../")
+        || raw.starts_with('~')
+        || raw.ends_with(".git")
+        || std::path::Path::new(raw).is_dir()
+    {
+        let expanded = clone_source(raw);
+        return local_git_info(&expanded);
+    }
+
     None
 }
 
@@ -239,14 +362,21 @@ pub fn generate_clone_directory_name(git_uri: &str, custom_name: Option<&str>) -
         if !name.is_empty() { return Some(name.to_string()); }
     }
     let parsed = github_pr_details(git_uri)
-        .map(|p| (p.user, p.repo))
+        .map(|p| (Some(p.user), p.repo))
         .or_else(|| parse_git_uri(git_uri).map(|p| (p.user, p.repo)))?;
-    Some(format!("{}-{}-{}", now_date_prefix(), parsed.0, parsed.1))
+    let prefix = now_date_prefix();
+    Some(match parsed.0 {
+        Some(user) if !user.is_empty() => format!("{}-{}-{}", prefix, user, parsed.1),
+        _ => format!("{}-{}", prefix, parsed.1),
+    })
 }
 
 pub fn is_git_uri(arg: &str) -> bool {
-    arg.starts_with("https://") || arg.starts_with("http://") || arg.starts_with("git@")
-        || arg.contains("github.com") || arg.contains("gitlab.com") || arg.ends_with(".git")
+    arg.starts_with("https://") || arg.starts_with("http://") || arg.starts_with("ssh://")
+        || arg.starts_with("git://") || arg.starts_with("file:") || arg.starts_with("git@")
+        || arg.starts_with('/') || arg.starts_with("./") || arg.starts_with("../")
+        || arg.starts_with('~') || arg.contains("github.com") || arg.contains("gitlab.com")
+        || arg.ends_with(".git")
 }
 
 pub fn unique_dir_name(tries_path: &str, dir_name: &str) -> String {
@@ -308,6 +438,102 @@ mod tests {
         assert_eq!(parse_git_uri("ssh://git@git_host:port/user/customsshrepo.git").unwrap().repo, "customsshrepo");
         assert_eq!(parse_git_uri("deploy@git.example.com:src/team/project.git").unwrap().repo, "project");
         assert!(parse_git_uri("not a uri").is_none());
+    }
+
+    #[test]
+    fn azure_devops_uris() {
+        let https = parse_git_uri("https://dev.azure.com/myorg/myproject/_git/myrepo").unwrap();
+        assert_eq!(https.user.as_deref(), Some("myproject"));
+        assert_eq!(https.repo, "myrepo");
+
+        let user_https = parse_git_uri("https://me@dev.azure.com/myorg/myproject/_git/myrepo.git").unwrap();
+        assert_eq!(user_https.user.as_deref(), Some("myproject"));
+        assert_eq!(user_https.repo, "myrepo");
+
+        let ssh = parse_git_uri("git@ssh.dev.azure.com:v3/myorg/myproject/myrepo").unwrap();
+        assert_eq!(ssh.user.as_deref(), Some("myproject"));
+        assert_eq!(ssh.repo, "myrepo");
+
+        let ssh_url = parse_git_uri("ssh://git@ssh.dev.azure.com/v3/myorg/myproject/myrepo").unwrap();
+        assert_eq!(ssh_url.user.as_deref(), Some("myproject"));
+        assert_eq!(ssh_url.repo, "myrepo");
+
+        let old_https = parse_git_uri("https://myorg.visualstudio.com/myproject/_git/myrepo").unwrap();
+        assert_eq!(old_https.user.as_deref(), Some("myproject"));
+        assert_eq!(old_https.repo, "myrepo");
+    }
+
+    #[test]
+    fn custom_host_uris() {
+        let short = parse_git_uri("https://git.example.com/repo.git").unwrap();
+        assert_eq!(short.user, None);
+        assert_eq!(short.repo, "repo");
+
+        let port = parse_git_uri("https://git.example.com:8443/team/repo.git/").unwrap();
+        assert_eq!(port.user.as_deref(), Some("team"));
+        assert_eq!(port.repo, "repo");
+
+        let git_proto = parse_git_uri("git://git.example.com/org/repo.git").unwrap();
+        assert_eq!(git_proto.user.as_deref(), Some("org"));
+        assert_eq!(git_proto.repo, "repo");
+
+        let ssh_single = parse_git_uri("ssh://git@git.example.com:2222/repo.git").unwrap();
+        assert_eq!(ssh_single.user, None);
+        assert_eq!(ssh_single.repo, "repo");
+    }
+
+    #[test]
+    fn local_repo_paths() {
+        let abs = parse_git_uri("/home/user/src/myrepo.git").unwrap();
+        assert_eq!(abs.user, None);
+        assert_eq!(abs.repo, "myrepo");
+
+        let rel = parse_git_uri("./myrepo").unwrap();
+        assert_eq!(rel.repo, "myrepo");
+
+        let file = parse_git_uri("file:///home/user/src/myrepo").unwrap();
+        assert_eq!(file.user, None);
+        assert_eq!(file.repo, "myrepo");
+
+        let file_localhost = parse_git_uri("file://localhost/home/user/src/myrepo.git").unwrap();
+        assert_eq!(file_localhost.repo, "myrepo");
+
+        let dot_git = parse_git_uri("/home/user/src/myrepo/.git").unwrap();
+        assert_eq!(dot_git.repo, "myrepo");
+
+        assert!(is_git_uri("/home/user/src/myrepo"));
+        assert!(is_git_uri("./myrepo"));
+        assert!(is_git_uri("~/src/myrepo"));
+        assert!(is_git_uri("file:///home/user/src/myrepo"));
+        assert!(is_git_uri("ssh://git@host/org/repo.git"));
+        assert!(!is_git_uri("myproject"));
+    }
+
+    #[test]
+    fn clone_depth_and_source() {
+        assert_eq!(clone_depth_flags("https://dev.azure.com/o/p/_git/r"), "--depth 1");
+        assert_eq!(clone_depth_flags("git@github.com:u/r.git"), "--depth 1");
+        assert_eq!(clone_depth_flags("file:///tmp/r"), "--depth 1");
+        assert_eq!(clone_depth_flags("/tmp/r"), "--depth 1 --no-local");
+        assert_eq!(clone_depth_flags("./r"), "--depth 1 --no-local");
+        assert_eq!(clone_source("~/src/r"), format!("{}/src/r", std::env::var("HOME").unwrap_or_default()));
+    }
+
+    #[test]
+    fn clone_directory_names() {
+        let prefix = now_date_prefix();
+        assert_eq!(
+            generate_clone_directory_name("https://dev.azure.com/o/project/_git/repo", None),
+            Some(format!("{}-project-repo", prefix))
+        );
+        assert_eq!(
+            generate_clone_directory_name("https://git.example.com/solo.git", None),
+            Some(format!("{}-solo", prefix))
+        );
+        assert_eq!(
+            generate_clone_directory_name("/tmp/myrepo.git", Some("custom".into())),
+            Some("custom".to_string())
+        );
     }
 
     #[test]

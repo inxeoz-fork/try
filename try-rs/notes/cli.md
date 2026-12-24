@@ -83,16 +83,22 @@ with implicit exit 0.
 
 ## 3. URI parsing, naming, and collision versioning
 
-### `parse_git_uri(uri)` (in order; returns `{user, repo, host}` or nil)
-First `uri = uri.sub(/\.git$/, '')` (strips one trailing `.git`).
-1. `^https?://github\.com/([^/]+)/([^/]+)` → `user, repo, host='github.com'`
-2. `^git@github\.com:([^/]+)/([^/]+)` → `user, repo, host='github.com'`
-3. `^https?://([^/]+)/([^/]+)/([^/]+)` → `host, user, repo` (GitLab / generic HTTPS)
-4. `^git@([^:]+):([^/]+)/(.+)` → `host, user, File.basename(path)`
-5. `^ssh://[^@/]+@([^/]+)/([^/]+)/(.+)` → `host, user, File.basename(path)`
-   (host part includes `:port`, e.g. `git_host:port`)
-6. `^([^@/:]+)@([^:]+):(.+)` → `user, host, File.basename(path)` (SCP-style SSH)
-7. else `nil`
+### `parse_git_uri(uri)` (Rust; returns `Option<GitUri { user, repo }>`)
+Handles any Git source; directory names use `<user>-<repo>` when a user/project
+segment exists, otherwise just `<repo>`:
+1. `file:` URIs (`file:///path`, `file://localhost/path`, `file:/path`) → local repo name
+2. `<scheme>://[user@]host/path` (http, https, ssh, git, ...) → last path segment
+   as repo, first segment as user; Azure DevOps (`dev.azure.com`, `ssh.dev.azure.com`,
+   `*.visualstudio.com`) uses the project segment (`/_git/<repo>` or `/v3/org/project/repo`)
+3. SCP-style `[user@]host:path` → last segment as repo, `user@` prefix (unless `git`)
+   or first path segment as user; Azure SSH `/v3/org/project/repo` uses `project`
+4. Plain local path (`/abs`, `./rel`, `../rel`, `~/...`, `*.git`, existing directory)
+   → basename as repo, no user
+5. else `None`
+
+Invalid characters in name segments are replaced with `-`, and a trailing `.git`
+is removed. This differs from the Ruby implementation, which only recognizes a
+fixed set of URL shapes.
 
 Examples from `test_32_git_uri.sh`:
 - `git@github.com:user/myrepo.git` → `user-myrepo`
@@ -112,12 +118,14 @@ git_uri: "https://github.com/<user>/<repo>.git"}`.
 - If `custom_name` non-empty → return it verbatim (no date prefix, no user prefix).
 - Else `parsed = github_pr_details(git_uri) || parse_git_uri(git_uri)`; return
   `nil` if unparseable.
-- Else `"#{Time.now.strftime('%Y-%m-%d')}-#{parsed[:user]}-#{parsed[:repo]}"`.
+- Else `"YYYY-MM-DD-<user>-<repo>"`, or `"YYYY-MM-DD-<repo>"` when `user` is `None`
+  (local paths and single-segment URLs).
 - No collision resolution is applied to clone names.
 
-### `is_git_uri?(arg)`
-`false` if nil; else true if `arg` matches `^(https?://|git@)` OR contains
-`github.com` OR contains `gitlab.com` OR ends with `.git`.
+### `is_git_uri(arg)` (Rust)
+True for `https://`, `http://`, `ssh://`, `git://`, `file:`, `git@`, `/`,
+`./`, `../`, `~`, or when the argument contains `github.com` / `gitlab.com`
+or ends with `.git`.
 
 ### `unique_dir_name` / `resolve_unique_name_with_versioning(tries_path, date_prefix, base)`
 Used by `worktree_path` and `try . [name]` (not by clone or `[new]` creation).
@@ -152,7 +160,7 @@ Example (`exec clone https://github.com/user/repo`):
 # if you can read this, you didn't launch try from an alias. run try --help.
 mkdir -p '/path/tries/2026-12-23-user-repo' && \
   echo 'Using git clone to create this trial from https://github.com/user/repo.' && \
-  git clone 'https://github.com/user/repo' '/path/tries/2026-12-23-user-repo' && \
+  git clone --depth 1 'https://github.com/user/repo' '/path/tries/2026-12-23-user-repo' && \
   touch '/path/tries/2026-12-23-user-repo' && \
   echo '/path/tries/2026-12-23-user-repo' && \
   cd '/path/tries/2026-12-23-user-repo'
@@ -194,19 +202,21 @@ worktree, ascend) and by `script_rename`. **Not** emitted by `script_delete`.
 1. `mkdir -p <q(path)>`
 2. `script_cd(path)`
 
-### 5.3 `script_clone(path, uri)`
-1. `mkdir -p <q(path)>`
-2. `echo <q("Using git clone to create this trial from #{uri}.")>`
-3. `git clone '<uri>' <q(path)>`  (note: URI inserted literally between single quotes, not via `q()`)
+### 5.3 `script_clone(path, uri)` (Rust)
+1. `mkdir -p <shell_quote(path)>`
+2. `echo <shell_quote("Using git clone to create this trial from <uri>.")>`
+3. `git clone --depth 1 [--no-local] <shell_quote(clone_source(uri))> <shell_quote(path)>`
+   (`--no-local` is added for plain local paths because Git ignores `--depth` on local clones;
+   `clone_source` expands a leading `~/` to `$HOME/`)
 4. `script_cd(path)`
 
-### 5.4 `script_clone_pr(path, uri, pr_id)`
-`ref = "pull/#{pr_id}/head"`
-1. `mkdir -p <q(path)>`
-2. `echo <q("Using git clone to create this trial from #{uri} PR ##{pr_id}.")>`
-3. `git clone <q(uri)> <q(path)>`
-4. `git -C <q(path)> fetch origin <q(ref)>`
-5. `git -C <q(path)> checkout --detach FETCH_HEAD`
+### 5.4 `script_clone_pr(path, uri, pr_id)` (Rust)
+`ref = "pull/<pr_id>/head"`
+1. `mkdir -p <shell_quote(path)>`
+2. `echo <shell_quote("Using git clone to create this trial from <uri> PR #<pr_id>.")>`
+3. `git clone --depth 1 <shell_quote(uri)> <shell_quote(path)>`
+4. `git -C <shell_quote(path)> fetch --depth 1 origin <shell_quote(ref)>`
+5. `git -C <shell_quote(path)> checkout --detach FETCH_HEAD`
 6. `script_cd(path)`
 
 ### 5.5 `script_worktree(path, repo = nil)`
@@ -582,7 +592,7 @@ pass through.
 |---|---|
 | `test_01_basic.sh` | `--help`, `-h`, `--version`, `-v`; unknown arg opens selector |
 | `test_03_commands.sh` | `init` defines `try()`; `exec clone` emits `git clone` + `cd '`; `exec` ≡ `exec cd` |
-| `test_05_script_format.sh` | warning `#` header; `git clone 'url'`; `&& \` chaining; `  cd '` 2-space indent; `touch '` + `cd '<tries>` for selection |
+| `test_05_script_format.sh` | warning `#` header; `git clone --depth 1 'url'` (Rust differs from Ruby's `git clone 'url'`); `&& \` chaining; `  cd '` 2-space indent; `touch '` + `cd '<tries>` for selection |
 | `test_06_path_option.sh` | `--path` / `--path=` override; empty tries dir does not crash (exit 0 or 1) |
 | `test_07_clone_naming.sh` | `.git` stripped; `YYYY-MM-DD-user-repo`; custom name overrides; target path in `git clone` |
 | `test_09_new_entry.sh` | `[new]` / unmatched query produces `mkdir ... YYYY-MM-DD-<query>` + `cd '` |
@@ -598,5 +608,5 @@ pass through.
 | `test_36_shell_eval.sh` | bash/zsh/fish eval init and `exec`; fish syntax valid; no bash-isms in fish init |
 | `test_37_graduate.sh` | Ctrl-G cancel/Enter; `mv`, `ln -s`, `cd`, date-prefix strip, `Graduated:`; `TRY_PROJECTS`; parent-of-tries default; no-date entry keeps name; `git worktree move` for `.git` file only; edited destination; E2E symlink + content; selecting symlink cds to realpath; `🔗` icon |
 | `test_38_tab_title.sh` | no manager env → no rename cmds; Herdr pane subtitle + `:p1` workspace rename with `try: alpha`; cmux `rename-tab 'try: alpha'`; `command -v` guard + `|| true` |
-| `test_39_pr_url.sh` | PR URL clone: `git clone 'https://github.com/tobi/try.git'`, `fetch origin 'pull/124/head'`, `checkout --detach FETCH_HEAD`, dir `YYYY-MM-DD-tobi-try` without PR suffix; bare PR URL shorthand |
+| `test_39_pr_url.sh` | PR URL clone: `git clone --depth 1 'https://github.com/tobi/try.git'`, `fetch --depth 1 origin 'pull/124/head'`, `checkout --detach FETCH_HEAD`, dir `YYYY-MM-DD-tobi-try` without PR suffix; bare PR URL shorthand (Rust differs from Ruby on the depth flag) |
 | `test_40_nushell.sh` | `def --env trycd`, `--format json`, `--name try` keyword error, `--name trycd` for bash/fish, JSON ok/dir/script on selection, JSON ok:false + exit 0 on ESC, nu end-to-end `pwd` change and cancel |

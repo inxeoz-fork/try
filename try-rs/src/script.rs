@@ -108,10 +108,12 @@ pub fn script_mkdir_cd(path: &str) -> Vec<String> {
 }
 
 pub fn script_clone(path: &str, uri: &str) -> Vec<String> {
+    let source = crate::dirs::clone_source(uri);
+    let flags = crate::dirs::clone_depth_flags(uri);
     let mut cmds = vec![
         format!("mkdir -p {}", shell_quote(path)),
         format!("echo {}", shell_quote(&format!("Using git clone to create this trial from {}.", uri))),
-        format!("git clone {} {}", shell_quote(uri), shell_quote(path)),
+        format!("git clone {} {} {}", flags, shell_quote(&source), shell_quote(path)),
     ];
     cmds.extend(script_cd(path));
     cmds
@@ -122,8 +124,8 @@ pub fn script_clone_pr(path: &str, uri: &str, pr_id: &str) -> Vec<String> {
     let mut cmds = vec![
         format!("mkdir -p {}", shell_quote(path)),
         format!("echo {}", shell_quote(&format!("Using git clone to create this trial from {} PR #{}.", uri, pr_id))),
-        format!("git clone {} {}", shell_quote(uri), shell_quote(path)),
-        format!("git -C {} fetch origin {}", shell_quote(path), shell_quote(&refspec)),
+        format!("git clone --depth 1 {} {}", shell_quote(uri), shell_quote(path)),
+        format!("git -C {} fetch --depth 1 origin {}", shell_quote(path), shell_quote(&refspec)),
         format!("git -C {} checkout --detach FETCH_HEAD", shell_quote(path)),
     ];
     cmds.extend(script_cd(path));
@@ -223,5 +225,24 @@ mod tests {
     fn script_text_chains_with_indent() {
         let text = script_text(&["a".into(), "b".into()]);
         assert_eq!(text, "a && \\\n  b\n");
+    }
+
+    #[test]
+    fn script_clone_uses_depth_one() {
+        let cmds = script_clone("/tmp/tries/2026-12-24-u-r", "https://dev.azure.com/o/p/_git/r");
+        assert_eq!(cmds[2], "git clone --depth 1 'https://dev.azure.com/o/p/_git/r' '/tmp/tries/2026-12-24-u-r'");
+    }
+
+    #[test]
+    fn script_clone_local_uses_no_local() {
+        let cmds = script_clone("/tmp/tries/2026-12-24-r", "/tmp/repo");
+        assert_eq!(cmds[2], "git clone --depth 1 --no-local '/tmp/repo' '/tmp/tries/2026-12-24-r'");
+    }
+
+    #[test]
+    fn script_clone_pr_uses_depth_one() {
+        let cmds = script_clone_pr("/tmp/tries/2026-12-24-u-r", "https://github.com/u/r.git", "124");
+        assert_eq!(cmds[2], "git clone --depth 1 'https://github.com/u/r.git' '/tmp/tries/2026-12-24-u-r'");
+        assert_eq!(cmds[3], "git -C '/tmp/tries/2026-12-24-u-r' fetch --depth 1 origin 'pull/124/head'");
     }
 }

@@ -21,7 +21,8 @@ cargo test
 bash ../spec/tests/runner.sh target/release/trycd
 ```
 
-The spec suite passes 409/409 tests against `target/release/trycd`.
+`cargo test` passes all unit tests. The shared spec suite still asserts the
+old non-shallow `git clone` command string in three tests.
 
 ## Shell integration
 
@@ -81,6 +82,23 @@ trycd --help                       # full help
 
 Keyboard: `↑/↓` or `Ctrl-P/N` navigate, `Enter` select, `Ctrl-R` rename,
 `Ctrl-G` graduate, `Ctrl-D` mark for deletion, `Ctrl-T` create new, `Esc` cancel.
+
+### Cloning
+
+`clone` always uses `git clone --depth 1` (shallow). For plain local paths it also
+passes `--no-local`, because Git otherwise ignores `--depth` for local clones.
+GitHub PR URLs fetch the PR ref with `--depth 1` as well.
+
+Any Git source works, including Azure DevOps, self-hosted servers, and local repos:
+
+```bash
+trycd clone https://dev.azure.com/org/project/_git/repo
+trycd clone git@ssh.dev.azure.com:v3/org/project/repo
+trycd clone https://git.internal.company/repo.git
+trycd clone /path/to/local/repo
+trycd clone file:///path/to/local/repo
+trycd /path/to/local/repo        # URL/path shorthand
+```
 
 ## Layout
 
