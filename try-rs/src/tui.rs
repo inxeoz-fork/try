@@ -1416,29 +1416,34 @@ fn atty_stderr() -> bool {
     unsafe { isatty(2) == 1 }
 }
 
+fn crossterm_key_string(k: crossterm::event::KeyEvent) -> Option<String> {
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+    if k.kind == KeyEventKind::Release {
+        return None;
+    }
+    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+    Some(match k.code {
+        KeyCode::Char(c) if ctrl => (((c as u8) & 0x1f) as char).to_string(),
+        KeyCode::Char(c) => c.to_string(),
+        KeyCode::Enter => "\r".into(),
+        KeyCode::Esc => "\x1b".into(),
+        KeyCode::Backspace => "\x7f".into(),
+        KeyCode::Delete => "\x1b[3~".into(),
+        KeyCode::Up => "\x1b[A".into(),
+        KeyCode::Down => "\x1b[B".into(),
+        KeyCode::Right => "\x1b[C".into(),
+        KeyCode::Left => "\x1b[D".into(),
+        KeyCode::Home => "\x1b[H".into(),
+        KeyCode::End => "\x1b[F".into(),
+        _ => String::new(),
+    })
+}
+
 fn read_crossterm_key() -> Option<String> {
-    use crossterm::event::{read, Event, KeyCode, KeyEventKind, KeyModifiers};
+    use crossterm::event::{read, Event};
     loop {
         match read() {
-            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => {
-                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-                return Some(match k.code {
-                    KeyCode::Char('c') if ctrl => "\x03".into(),
-                    KeyCode::Char(c) if ctrl => ((c as u8) & 0x1f).to_string(),
-                    KeyCode::Char(c) => c.to_string(),
-                    KeyCode::Enter => "\r".into(),
-                    KeyCode::Esc => "\x1b".into(),
-                    KeyCode::Backspace => "\x7f".into(),
-                    KeyCode::Delete => "\x1b[3~".into(),
-                    KeyCode::Up => "\x1b[A".into(),
-                    KeyCode::Down => "\x1b[B".into(),
-                    KeyCode::Right => "\x1b[C".into(),
-                    KeyCode::Left => "\x1b[D".into(),
-                    KeyCode::Home => "\x1b[H".into(),
-                    KeyCode::End => "\x1b[F".into(),
-                    _ => String::new(),
-                });
-            }
+            Ok(Event::Key(k)) => return crossterm_key_string(k),
             Ok(Event::Resize(_, _)) => return Some(String::new()),
             Ok(_) => continue,
             Err(_) => return None,
@@ -1528,5 +1533,25 @@ mod tests {
         assert!(input.handle_key("Z"));
         assert_eq!(input.as_string(), "abZ");
         assert_eq!(input.cursor, 3);
+    }
+
+    #[test]
+    fn crossterm_control_keys() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        for (ch, expected) in [
+            ('d', "\x04"), ('g', "\x07"), ('r', "\x12"),
+            ('c', "\x03"), ('n', "\x0e"), ('p', "\x10"),
+        ] {
+            let event = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+            assert_eq!(crossterm_key_string(event), Some(expected.to_string()));
+        }
+        assert_eq!(
+            crossterm_key_string(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)),
+            Some("d".to_string())
+        );
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Char('d'), KeyModifiers::CONTROL, KeyEventKind::Release,
+        );
+        assert_eq!(crossterm_key_string(release), None);
     }
 }
