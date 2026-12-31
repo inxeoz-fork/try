@@ -107,16 +107,67 @@ pub fn strip_date_prefix(name: &str) -> &str {
 pub fn rank_tries(tries: &[Trial], query: &str, max_results: usize) -> Vec<(Match, Trial)> {
     let entries: Vec<Entry> = tries
         .iter()
-        .map(|t| Entry { text: t.basename.clone(), base_score: t.base_score })
+        .map(|t| Entry {
+            text: strip_date_prefix(&t.basename).to_string(),
+            base_score: 0.0,
+        })
+        .collect();
+    let offset = |t: &Trial| if has_date_prefix(&t.basename) { 11 } else { 0 };
+    let mut ranked: Vec<(Match, Trial)> = Vec::new();
+    for (entry, trial) in entries.iter().zip(tries.iter()) {
+        let m = match fuzzy_match(std::slice::from_ref(entry), query).into_iter().next() {
+            Some(m) => m,
+            None => continue,
+        };
+        let positions = m.positions.iter().map(|p| p + offset(trial)).collect();
+        ranked.push((Match {
+            text: trial.basename.clone(),
+            positions,
+            score: m.score + trial.base_score * 0.001,
+        }, trial.clone()));
+    }
+    ranked.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+    ranked.truncate(max_results);
+    ranked
+}
+
+pub fn rank_by_title(tries: &[Trial], query: &str) -> Vec<(f64, String)> {
+    let entries: Vec<Entry> = tries
+        .iter()
+        .map(|t| Entry {
+            text: strip_date_prefix(&t.basename).to_string(),
+            base_score: 0.0,
+        })
         .collect();
     fuzzy_match(&entries, query)
         .into_iter()
-        .take(max_results)
-        .map(|m| {
-            let trial = tries.iter().find(|t| t.basename == m.text).cloned().unwrap();
-            (m, trial)
-        })
+        .map(|m| (m.score, m.text))
         .collect()
+}
+
+pub fn has_exact_title(tries: &[Trial], query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() { return false; }
+    tries.iter().any(|t| strip_date_prefix(&t.basename).to_lowercase() == q)
+}
+
+pub fn title_similarity(basename: &str, query: &str) -> f64 {
+    let entries = [Entry { text: strip_date_prefix(basename).to_string(), base_score: 0.0 }];
+    fuzzy_match(&entries, query)
+        .into_iter()
+        .next()
+        .map(|m| m.score)
+        .unwrap_or(0.0)
+}
+
+pub fn best_title_match(tries: &[Trial], query: &str) -> Option<(f64, Trial)> {
+    let entries: Vec<Entry> = tries
+        .iter()
+        .map(|t| Entry { text: strip_date_prefix(&t.basename).to_string(), base_score: 0.0 })
+        .collect();
+    let best = fuzzy_match(&entries, query).into_iter().next()?;
+    let trial = tries.iter().find(|t| strip_date_prefix(&t.basename) == best.text)?.clone();
+    Some((best.score, trial))
 }
 
 pub fn format_relative_time(mtime: f64) -> String {
@@ -548,5 +599,23 @@ mod tests {
         assert!(has_date_prefix("2025-11-01-alpha"));
         assert!(!has_date_prefix("2025-11-01alpha"));
         assert_eq!(strip_date_prefix("2025-11-01-alpha"), "alpha");
+    }
+
+    #[test]
+    fn title_duplicate_and_similarity() {
+        let tries = vec![
+            Trial { basename: "2026-12-01-inxeoz-bash-ai".into(), path: "/w/2026-12-01-inxeoz-bash-ai".into(), is_symlink: false, mtime: 1.0, base_score: 2.0 },
+            Trial { basename: "2026-12-21-inxeoz-bash-ai".into(), path: "/w/2026-12-21-inxeoz-bash-ai".into(), is_symlink: false, mtime: 2.0, base_score: 3.0 },
+        ];
+        assert!(has_exact_title(&tries, "inxeoz-bash-ai"));
+        assert!(has_exact_title(&tries, "2026-12-01-inxeoz-bash-ai") == false);
+        assert!(!has_exact_title(&tries, "inxeoz-bash"));
+        let (score, best) = best_title_match(&tries, "inxeoz-bash-ai").unwrap();
+        assert!(score > 0.0);
+        assert_eq!(best.path, "/w/2026-12-01-inxeoz-bash-ai");
+        let ranked = rank_tries(&tries, "inxeoz-bash-ai", 10);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].1.path, "/w/2026-12-21-inxeoz-bash-ai");
+        assert!(ranked[0].0.score > ranked[1].0.score);
     }
 }

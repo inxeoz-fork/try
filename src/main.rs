@@ -113,7 +113,9 @@ fn emit_output(cmds: &[String], format: Option<&str>) {
         let dir = script_target_dir(cmds)
             .map(|s| json_string(&s))
             .unwrap_or_else(|| "null".to_string());
-        println!("{{\"ok\":true,\"dir\":{},\"script\":{}}}", dir, json_string(&script_text(cmds)));
+        let is_delete = cmds.iter().any(|c| c.contains("rm -rf"));
+        println!("{{\"ok\":true,\"dir\":{},\"delete\":{},\"script\":{}}}",
+            dir, is_delete, json_string(&script_text(cmds)));
     } else {
         emit_script(cmds);
     }

@@ -890,7 +890,7 @@ impl Selector {
         loop {
             let max_results = (self.opts.height.saturating_sub(6)).max(3);
             let tries = rank_tries(&self.trials, &self.search.as_string(), max_results);
-            let show_create = !self.search.as_string().is_empty();
+            let show_create = self.show_create_new();
             let total = tries.len() + if show_create { 1 } else { 0 };
             self.cursor_pos = self.cursor_pos.min(total.saturating_sub(1));
 
@@ -932,6 +932,11 @@ impl Selector {
                     }
                 }
                 "\x14" => {
+                    if !self.search.as_string().is_empty() {
+                        if let Some((_, trial)) = crate::dirs::best_title_match(&self.trials, &self.search.as_string()) {
+                            return Action::Cd { path: trial.path };
+                        }
+                    }
                     if let Some(action) = self.handle_create_new() { return action; }
                 }
                 "\x12" => {
@@ -995,7 +1000,7 @@ impl Selector {
         let header_lines = frame.header.len();
         let footer_lines = frame.footer.len();
         let max_visible = height.saturating_sub(header_lines).saturating_sub(footer_lines).max(3);
-        let show_create_new = !self.search.as_string().is_empty();
+        let show_create_new = self.show_create_new();
         let total_items = tries.len() + if show_create_new { 1 } else { 0 };
         if self.cursor_pos < self.scroll_offset {
             self.scroll_offset = self.cursor_pos;
@@ -1038,9 +1043,15 @@ impl Selector {
             format!("{}…", truncate_with_ansi(&rendered, max_name_width - 1))
         } else { rendered };
         l.left.push_str(&display);
-        let meta = format!("{}, {:.1}", format_relative_time(entry.mtime), m.score);
+        let similarity = crate::dirs::title_similarity(&entry.basename, &self.search.as_string());
+        let meta = format!("{}, {:.1}", format_relative_time(entry.mtime), similarity);
         l.right = if selected { meta } else { dim(&meta) };
         l
+    }
+
+    fn show_create_new(&self) -> bool {
+        let query = self.search.as_string();
+        !query.is_empty() && !crate::dirs::has_exact_title(&self.trials, &query)
     }
 
     fn render_create_line(&self, selected: bool) -> Line {
@@ -1048,10 +1059,15 @@ impl Selector {
         if selected { l = l.with_background(SELECTED_BG); }
         let prefix = if selected { format!("{}{}", highlight("→ "), selected_fg()) } else { "  ".into() };
         let date = crate::dirs::now_date_prefix();
-        let label = if self.search.as_string().is_empty() {
+        let query = self.search.as_string();
+        let label = if query.is_empty() {
             format!("📂 Create new: {}-", date)
         } else {
-            format!("📂 Create new: {}-{}", date, self.search.as_string())
+            let score = crate::dirs::rank_by_title(&self.trials, &query)
+                .first()
+                .map(|(s, _)| *s)
+                .unwrap_or(0.0);
+            format!("📂 Create new: {}-{}  [similarity {:.1}]", date, query, score)
         };
         l.left = format!("{}{}", prefix, label);
         l
@@ -1075,6 +1091,10 @@ impl Selector {
     fn handle_create_new(&self) -> Option<Action> {
         let date = crate::dirs::now_date_prefix();
         let query = self.search.as_string();
+        if crate::dirs::has_exact_title(&self.trials, &query) {
+            let (_, trial) = crate::dirs::best_title_match(&self.trials, &query)?;
+            return Some(Action::Cd { path: trial.path });
+        }
         if !query.is_empty() {
             let name = format!("{}-{}", date, query).split_whitespace().collect::<Vec<_>>().join("-");
             return Some(Action::Mkdir { path: std::path::Path::new(&self.opts.base_path).join(name).to_string_lossy().into_owned() });

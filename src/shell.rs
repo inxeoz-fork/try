@@ -141,6 +141,12 @@ pub fn init_snippet(
             if name == "try" {
                 return Err("Error: 'try' is a Nushell keyword; use --name trycd (or another name).".into());
             }
+            let safe_root = match explicit_path {
+                Some(p) => shell_quote(p),
+                None => "(if ('TRY_PATH' in $env) { $env.TRY_PATH } else { ".to_string()
+                    + &shell_quote(default_path)
+                    + " })",
+            };
             let path_arg = match explicit_path {
                 Some(p) => format!(" --path {}", shell_quote(p)),
                 None => format!(
@@ -164,8 +170,15 @@ pub fn init_snippet(
   )
   let res = (^{quoted_bin} exec{path_arg} ...$extra ...$args --format json | from json)
   if $res.ok {{
+    if ($res.delete? == true) {{
+      cd {safe_root}
+    }} else if ($res.dir != null and ($res.dir | path exists)) {{
+      cd $res.dir
+    }}
     ^sh -c $res.script
-    cd $res.dir
+    if ($res.dir != null and ($res.dir | path exists)) {{
+      cd $res.dir
+    }}
   }} else {{
     print $res.message
   }}

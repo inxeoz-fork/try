@@ -1,5 +1,7 @@
 //! POSIX shell script emission shared by bash/zsh/fish and Nushell wrappers.
 
+use std::path::Path;
+
 pub const SCRIPT_WARNING: &str =
     "# if you can read this, you didn't launch try from an alias. run try --help.";
 
@@ -155,23 +157,27 @@ pub fn script_worktree(path: &str, repo: Option<&str>) -> Vec<String> {
 }
 
 pub fn script_delete(items: &[(String, String)], base_path: &str) -> Vec<String> {
+    let cwd = std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| base_path.to_string());
     let mut cmds = vec![format!("cd {}", shell_quote(base_path))];
-    for (path, basename) in items {
-        let _ = path;
+    for (_, basename) in items {
         cmds.push(format!(
             "test -d {} && rm -rf {}",
             shell_quote(basename),
             shell_quote(basename)
         ));
+        cmds.push(format!("echo {}", shell_quote(&format!("folder delete {}", basename))));
     }
-    let cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| base_path.to_string());
-    cmds.push(format!(
-        "cd {} 2>/dev/null || cd {}",
-        shell_quote(&cwd),
-        shell_quote(base_path)
-    ));
+    let fallback = if cwd == base_path {
+        Path::new(base_path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| base_path.to_string())
+    } else {
+        base_path.to_string()
+    };
+    cmds.push(format!("cd {} 2>/dev/null || cd {}", shell_quote(&cwd), shell_quote(&fallback)));
     cmds
 }
 
