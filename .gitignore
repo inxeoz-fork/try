@@ -1,5 +1,0 @@
-*.callgrind*
-*.gem
-.claude/settings.local.json
-dist/
-try-rs/target/
